@@ -1,4 +1,4 @@
-﻿<Page x:Class="AutoSfcGenerator.Views.MainPage"
+<Page x:Class="AutoSfcGenerator.Views.MainPage"
     Style="{DynamicResource MahApps.Styles.Page}"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
@@ -370,6 +370,7 @@
 
                             <!-- 3. 图形节点编辑块 -->
                             <Button Content="＋ 添加节点" Command="{Binding AddGraphNodeCommand}" Template="{StaticResource RoundedButtonTemplate}" Margin="2,0"/>
+                            <Button Content="↷ 添加跳转" Command="{Binding AddJumpNodeCommand}" Template="{StaticResource RoundedButtonTemplate}" ToolTip="添加 SFC 跳转终点节点 J([JUMP: 目标])" Margin="2,0"/>
                             <ToggleButton Content="⇢ 连接模式" IsChecked="{Binding IsConnectMode}" Margin="2,0" Padding="4,2"/>
                             <Button Content="✎ 重命名" Command="{Binding RenameSelectedNodeCommand}" Template="{StaticResource RoundedButtonTemplate}" Margin="2,0"/>
                             <Button Content="⇄ 切换类型" Command="{Binding ToggleNodeTypeCommand}" Template="{StaticResource RoundedButtonTemplate}" ToolTip="矩形与菱形间切换" Margin="2,0"/>

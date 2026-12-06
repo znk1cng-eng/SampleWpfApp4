@@ -48,6 +48,23 @@ body.mode-manual .node {
   cursor: move;
 }
 
+/* 跳转终端节点样式 (必须在 mm-selected 之前，保证选中高亮优先) */
+.node.mm-jump-node > rect,
+.node.mm-jump-node > polygon,
+.node.mm-jump-node > circle,
+.node.mm-jump-node > ellipse,
+.node.mm-jump-node path {
+  fill: #fff8e1 !important;
+  stroke: #f57c00 !important;
+  stroke-width: 2px !important;
+  stroke-dasharray: 5, 3;
+}
+
+.node.mm-jump-node .nodeLabel {
+  color: #e65100 !important;
+  font-weight: 600;
+}
+
 /* 节点选中高亮 */
 .node.mm-selected > rect,
 .node.mm-selected > polygon,

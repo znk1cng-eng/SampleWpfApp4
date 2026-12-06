@@ -22,6 +22,8 @@ public record DiagramCommand(string CommandName, object? Payload = null)
     // ================== 节点与连线操作 ==================
     public static DiagramCommand AddNode() => new("addNode");
     public static DiagramCommand AddNodeWithLabel(string label) => new("addNodeWithLabel", label);
+    public static DiagramCommand AddJumpNode() => new("addJumpNode");
+    public static DiagramCommand AddJumpNodeWithTarget(string target) => new("addJumpNodeWithTarget", target);
     public static DiagramCommand RenameSelected() => new("renameSelected");
     
     /// <summary>

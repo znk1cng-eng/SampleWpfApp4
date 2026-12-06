@@ -105,11 +105,15 @@ namespace AutoSfcGenerator.Services
                 inDegrees[edge.TargetId]++;
             }
 
-            // 查找起始节点（优先选取入度为 0 的节点，若无则取最先出现的源节点）
+            // 查找起始节点（优先选取入度为 0 的非跳转节点，若无则取最先出现的源节点）
             string? startNodeId = null;
             foreach (var kvp in nodeRegistry)
             {
                 string nid = kvp.Key;
+                if (Regex.IsMatch(kvp.Value.Label ?? string.Empty, @"^JUMP\s*[:：]\s*", RegexOptions.IgnoreCase))
+                {
+                    continue;
+                }
                 int inDeg = inDegrees.TryGetValue(nid, out var d) ? d : 0;
                 if (inDeg == 0)
                 {

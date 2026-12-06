@@ -1,4 +1,4 @@
-﻿using AutoSfcGenerator.Generator.Services;
+using AutoSfcGenerator.Generator.Services;
 using AutoSfcGenerator.Generator.Models;
 using AutoSfcGenerator.Core.Models;
 using System;
@@ -93,19 +93,22 @@ namespace AutoSfcGenerator.Generator.Helpers
             void Dfs(GraphNode u)
             {
                 color[u.Id] = 1;
-                foreach (var edge in u.OutgoingEdges)
+                if (!u.IsJumpNode)
                 {
-                    if (edge.IsExplicitJump) continue;
-                    var v = edge.Target;
-                    color.TryGetValue(v.Id, out int vColor);
-                    if (vColor == 1)
+                    foreach (var edge in u.OutgoingEdges)
                     {
-                        // Cycle-closing back-edge -> always rendered as jumpStep
-                        _backEdges.Add((u.Id, v.Id));
-                    }
-                    else if (vColor == 0)
-                    {
-                        Dfs(v);
+                        if (edge.IsExplicitJump || edge.Target.IsJumpNode) continue;
+                        var v = edge.Target;
+                        color.TryGetValue(v.Id, out int vColor);
+                        if (vColor == 1)
+                        {
+                            // Cycle-closing back-edge -> always rendered as jumpStep
+                            _backEdges.Add((u.Id, v.Id));
+                        }
+                        else if (vColor == 0)
+                        {
+                            Dfs(v);
+                        }
                     }
                 }
                 color[u.Id] = 2;
@@ -152,6 +155,13 @@ namespace AutoSfcGenerator.Generator.Helpers
             {
                 var id = postOrder[i];
                 var node = _graph[id];
+                if (node.IsJumpNode)
+                {
+                    _forwardReachable[id] = new HashSet<string>();
+                    _allPathsEndInJump[id] = true;
+                    continue;
+                }
+
                 var reach = new HashSet<string> { id };
                 var forwardTargets = new List<GraphNode>();
                 bool hasJumpOrBackOut = false;
@@ -179,26 +189,27 @@ namespace AutoSfcGenerator.Generator.Helpers
 
         private List<GraphNode> FindStartNodes()
         {
-            var startNodes = _graph.Values.Where(n => n.IncomingNodes.Count == 0).ToList();
+            var startNodes = _graph.Values.Where(n => !n.IsJumpNode && n.IncomingNodes.Count == 0).ToList();
             if (!startNodes.Any() && _graph.Any())
             {
                 // When the start node is also a loop target (no node has in-degree 0),
                 // prefer the earliest row in _sortedRows before falling back to graph insertion order.
-                var firstRow = _sortedRows?.FirstOrDefault(r => !string.IsNullOrEmpty(r.UniqueId) && _graph.ContainsKey(r.UniqueId));
+                var firstRow = _sortedRows?.FirstOrDefault(r => !string.IsNullOrEmpty(r.UniqueId) && _graph.TryGetValue(r.UniqueId, out var gNode) && !gNode.IsJumpNode);
                 if (firstRow != null)
                 {
                     startNodes.Add(_graph[firstRow.UniqueId]);
                 }
                 else
                 {
-                    startNodes.Add(_graph.Values.First());
+                    var fallback = _graph.Values.FirstOrDefault(n => !n.IsJumpNode);
+                    if (fallback != null) startNodes.Add(fallback);
                 }
             }
             return startNodes;
         }
 
         private bool IsJumpOrBackEdge(GraphNode source, GraphEdge edge)
-            => edge.IsExplicitJump || _backEdges.Contains((source.Id, edge.Target.Id));
+            => edge.IsExplicitJump || edge.Target.IsJumpNode || _backEdges.Contains((source.Id, edge.Target.Id));
 
         private bool CanReachForward(string fromNodeId, string targetNodeId)
         {
@@ -275,6 +286,26 @@ namespace AutoSfcGenerator.Generator.Helpers
             _pendingJumpSteps.Remove(targetNodeId);
         }
 
+        private GraphNode ResolveJumpTargetNode(string targetRef)
+        {
+            if (string.IsNullOrWhiteSpace(targetRef)) return null;
+            string trimmed = targetRef.Trim();
+
+            if (_graph.TryGetValue(trimmed, out var exactNode) && !exactNode.IsJumpNode)
+            {
+                return exactNode;
+            }
+
+            var idMatch = _graph.Values.FirstOrDefault(n =>
+                !n.IsJumpNode && string.Equals(n.Id, trimmed, StringComparison.OrdinalIgnoreCase));
+            if (idMatch != null) return idMatch;
+
+            var labelMatches = _graph.Values
+                .Where(n => !n.IsJumpNode && string.Equals(n.Label?.Trim(), trimmed, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            return labelMatches.Count == 1 ? labelMatches[0] : null;
+        }
+
         private JumpStep CreateJumpStep(SfcElementBaseCommon previousElement, GraphNode targetNode, int branchIndex)
         {
             SfcElementBaseCommon sourceElement = previousElement;
@@ -295,10 +326,47 @@ namespace AutoSfcGenerator.Generator.Helpers
             }
 
             string targetName;
-            bool isPending = false;
+            string pendingTargetId = null;
             if (targetNode == null)
             {
                 targetName = InitialStepName;
+            }
+            else if (targetNode.IsJumpNode)
+            {
+                string explicitTarget = targetNode.JumpTarget?.Trim() ?? string.Empty;
+                if (string.IsNullOrEmpty(explicitTarget) ||
+                    string.Equals(explicitTarget, InitialStepName, StringComparison.OrdinalIgnoreCase))
+                {
+                    targetName = InitialStepName;
+                }
+                else if (string.Equals(explicitTarget, FinishStepName, StringComparison.OrdinalIgnoreCase))
+                {
+                    targetName = FinishStepName;
+                    if (!_createdSteps.ContainsKey(FinishStepName))
+                    {
+                        pendingTargetId = FinishStepName;
+                    }
+                }
+                else
+                {
+                    var resolvedNode = ResolveJumpTargetNode(explicitTarget);
+                    if (resolvedNode != null)
+                    {
+                        if (_createdSteps.TryGetValue(resolvedNode.Id, out var existingResolvedStep))
+                        {
+                            targetName = existingResolvedStep.Name;
+                        }
+                        else
+                        {
+                            targetName = resolvedNode.Id;
+                            pendingTargetId = resolvedNode.Id;
+                        }
+                    }
+                    else
+                    {
+                        targetName = explicitTarget;
+                    }
+                }
             }
             else if (_createdSteps.TryGetValue(targetNode.Id, out var existingStep))
             {
@@ -315,7 +383,7 @@ namespace AutoSfcGenerator.Generator.Helpers
             else
             {
                 targetName = targetNode.Id;
-                isPending = true;
+                pendingTargetId = targetNode.Id;
             }
 
             var jumpStep = new JumpStep
@@ -329,12 +397,12 @@ namespace AutoSfcGenerator.Generator.Helpers
             Connect(sourceElement, jumpStep);
             _sfcBody.Elements.Add(jumpStep);
 
-            if (isPending && targetNode != null)
+            if (!string.IsNullOrEmpty(pendingTargetId))
             {
-                if (!_pendingJumpSteps.TryGetValue(targetNode.Id, out var list))
+                if (!_pendingJumpSteps.TryGetValue(pendingTargetId, out var list))
                 {
                     list = new List<JumpStep>();
-                    _pendingJumpSteps[targetNode.Id] = list;
+                    _pendingJumpSteps[pendingTargetId] = list;
                 }
                 list.Add(jumpStep);
             }
@@ -416,7 +484,7 @@ namespace AutoSfcGenerator.Generator.Helpers
             }
 
             // Already-created step encountered again -> emit jumpStep instead of duplicating
-            if (_createdSteps.ContainsKey(currentNode.Id))
+            if (currentNode.IsJumpNode || _createdSteps.ContainsKey(currentNode.Id))
             {
                 var jumpBranchIdx = context == BranchContext.Selection ? 0 : branchIndex;
                 var jumpStep = CreateJumpStep(previousElement, currentNode, jumpBranchIdx);

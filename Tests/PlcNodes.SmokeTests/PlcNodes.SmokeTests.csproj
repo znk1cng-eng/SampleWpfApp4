@@ -7,22 +7,23 @@
     <CheckEolTargetFramework>false</CheckEolTargetFramework>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\AutoSfcGenerator.Core\AutoSfcGenerator.Core.csproj" />
+    <ProjectReference Include="..\..\AutoSfcGenerator.Generator\AutoSfcGenerator.Generator.csproj" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="CommunityToolkit.Mvvm" Version="7.1.2" />
     <Compile Include="../../AutoSfcGenerator/ViewModels/NodeNameDialogViewModel.cs" Link="NodeNameDialogViewModel.cs" />
     <Compile Include="../../AutoSfcGenerator/ViewModels/PeripheralListViewModel.cs" Link="PeripheralListViewModel.cs" />
     <Compile Include="../../AutoSfcGenerator/Contracts/ViewModels/INavigationAware.cs" Link="INavigationAware.cs" />
     <Compile Include="../../AutoSfcGenerator/Services/New/MermaidRelationsParser.cs" Link="MermaidRelationsParser.cs" />
-    <Compile Include="../../AutoSfcGenerator.Core/Models/RelationsSummaryRow.cs" Link="RelationsSummaryRow.cs" />
     <Compile Include="../../AutoSfcGenerator/Models/New/PLCNodeModel.cs" Link="PLCNodeModel.cs" />
     <Compile Include="../../AutoSfcGenerator/Models/ProjectShareDataModels.cs" Link="ProjectShareDataModels.cs" />
     <Compile Include="../../AutoSfcGenerator/Models/OpConItem.cs" Link="OpConItem.cs" />
     <Compile Include="../../AutoSfcGenerator/Services/OesXmlParserService.cs" Link="OesXmlParserService.cs" />
-    <Compile Include="../../AutoSfcGenerator.Core/Models/TwinCatIDEType.cs" Link="TwinCatIDEType.cs" />
     <Compile Include="../../AutoSfcGenerator/Models/New/OperationResult.cs" Link="OperationResult.cs" />
     <Compile Include="../../AutoSfcGenerator/Contracts/Services/New/IPlcNodeCsvService.cs" Link="AsyncCsvContract.cs" />
     <Compile Include="../../AutoSfcGenerator/Services/New/IPlcNodeCsvService.cs" Link="CsvContract.cs" />
     <Compile Include="../../AutoSfcGenerator/Services/New/PlcNodeCsvService.cs" Link="PlcNodeCsvService.cs" />
-    <Compile Include="../../AutoSfcGenerator.Core/Models/PeripheralConfig.cs" Link="PeripheralConfig.cs" />
     <Compile Include="../../AutoSfcGenerator/Services/New/IPeripheralCatalogService.cs" Link="IPeripheralCatalogService.cs" />
     <Compile Include="../../AutoSfcGenerator/Services/New/PeripheralCatalogService.cs" Link="PeripheralCatalogService.cs" />
     <None Include="../../AutoSfcGenerator/Configs/PeripheralsData.json" Link="Configs/PeripheralsData.json" CopyToOutputDirectory="PreserveNewest" />

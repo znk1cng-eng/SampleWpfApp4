@@ -117,6 +117,8 @@
         break;
       case "addNode": addNodeInteractive(); break;
       case "addNodeWithLabel": addNodeWithLabel(value); break;
+      case "addJumpNode": addJumpNodeInteractive(); break;
+      case "addJumpNodeWithTarget": addJumpNodeWithTarget(value); break;
       case "setConnectMode":
         connectMode = !!value;
         connectSource = null;
@@ -184,6 +186,25 @@
     subroutine: ["[[", "]]"],
   };
 
+  const JUMP_LABEL_RE = /^JUMP\s*[:：]\s*(.*)$/i;
+
+  function parseJumpTarget(label) {
+    if (typeof label !== "string") return null;
+    const m = JUMP_LABEL_RE.exec(label.trim());
+    if (!m) return null;
+    return m[1].trim();
+  }
+
+  function isJumpNode(node) {
+    return !!(node && node.shape === "stadium" && parseJumpTarget(node.label) !== null);
+  }
+
+  function formatJumpLabel(target) {
+    const raw = String(target == null ? "" : target).trim();
+    const stripped = raw.replace(/^JUMP\s*[:：]\s*/i, "").trim();
+    return stripped ? `JUMP: ${stripped}` : "";
+  }
+
   function wrapLabel(shape, label) {
     const pair = SHAPE_WRAP[shape] || SHAPE_WRAP.rect;
     return pair[0] + escapeLabel(label) + pair[1];
@@ -236,8 +257,9 @@
       // 否定/异常分支标签赋较低优先级（异常/分支路径）
       if (/^(否|no|false|fail|失败|重试|retry|n|0)$/i.test(label)) score -= 50;
 
-      // 直连终点节点优先判定为主干
-      if (endNodes.has(edge.to)) score += 30;
+      // 直连非跳转终点节点优先判定为主干；跳转终端节点降权以留在分支右侧
+      if (isJumpNode(nodes[edge.to])) score -= 20;
+      else if (endNodes.has(edge.to)) score += 30;
 
       return score;
     }
@@ -321,7 +343,9 @@
       if (!n) return id;
       if (emitted.has(id)) return id;
       emitted.add(id);
-      const displayLabel = (forRender && showNodeId) ? n.id : n.label;
+      const displayLabel = (forRender && showNodeId)
+        ? (isJumpNode(n) ? `${n.id} (${n.label})` : n.id)
+        : n.label;
       return id + wrapLabel(n.shape, displayLabel);
     }
 
@@ -373,8 +397,14 @@
         const id = match[1];
         const hasLabel = match.length > 2 && match[2] !== undefined;
         const existing = m.nodes[id];
-        const label = hasLabel ? unquote(match[2]) : (existing ? existing.label : id);
-        const shape = hasLabel ? p.shape : (existing ? existing.shape : "rect");
+        const rawLabel = hasLabel ? unquote(match[2]) : (existing ? existing.label : id);
+        const jumpTarget = hasLabel ? parseJumpTarget(rawLabel) : null;
+        const shape = jumpTarget !== null
+          ? "stadium"
+          : (hasLabel ? p.shape : (existing ? existing.shape : "rect"));
+        const label = jumpTarget !== null
+          ? (jumpTarget ? `JUMP: ${jumpTarget}` : "JUMP:")
+          : rawLabel;
         m.nodes[id] = { id, label, shape };
         return id;
       }
@@ -991,6 +1021,7 @@
         nodeId = Object.keys(model.nodes)[idx];
       }
       if (!nodeId) return;
+      el.classList.toggle("mm-jump-node", isJumpNode(model.nodes[nodeId]));
       el.addEventListener("click", (e) => { e.stopPropagation(); onNodeClick(nodeId); });
       el.addEventListener("dblclick", (e) => { e.stopPropagation(); renameNodePrompt(nodeId); });
       enableNodeDragging(el, nodeId);
@@ -1052,6 +1083,11 @@
   function onNodeClick(nodeId) {
     if (connectMode) {
       if (!connectSource) {
+        if (isJumpNode(model.nodes[nodeId])) {
+          postStatus("跳转终端节点只能作为连线终点，不能作为连线起点");
+          window.alert("【提示】跳转终端节点（JUMP）是分支终点，不能从跳转节点向外连线。");
+          return;
+        }
         connectSource = nodeId;
         clearConnectHighlight();
         const el = findNodeElement(nodeId);
@@ -1106,8 +1142,60 @@
     addNodeWithLabel(label);
   }
 
+  function nextJumpNodeId() {
+    const existing = new Set(Object.keys(model.nodes));
+    for (let n = 1; n < 1000; n++) {
+      const id = `J${n}`;
+      if (!existing.has(id)) return id;
+    }
+    return "J" + Date.now();
+  }
+
+  function buildJumpTargetHint() {
+    const candidates = Object.values(model.nodes)
+      .filter((n) => !isJumpNode(n))
+      .map((n) => `${n.id}(${n.label})`);
+    if (candidates.length === 0) {
+      return "\n常用目标：N000（初始步）、N999（结束步）或流程中的节点ID";
+    }
+    const preview = candidates.slice(0, 8).join(", ") + (candidates.length > 8 ? " ..." : "");
+    return `\n可选目标：N000(初始步), N999(结束步), ${preview}`;
+  }
+
+  function addJumpNodeInteractive() {
+    const targetInput = window.prompt(
+      `请输入跳转目标（Step名 / 节点ID / 节点名称）：${buildJumpTargetHint()}`,
+      "N000"
+    );
+    if (targetInput === null) return;
+    addJumpNodeWithTarget(targetInput);
+  }
+
+  function addJumpNodeWithTarget(targetInput) {
+    const jumpLabel = formatJumpLabel(targetInput);
+    if (!jumpLabel) {
+      window.alert("【提示】跳转目标不能为空，请输入目标步名或节点ID（例如 N000）。");
+      postError("添加跳转节点失败：跳转目标不能为空");
+      return;
+    }
+
+    const id = nextJumpNodeId();
+    pushHistory();
+    model.nodes[id] = { id, label: jumpLabel, shape: "stadium" };
+    selectedNodeId = id;
+    selectedEdgeIndex = null;
+    applyModelChange();
+    postStatus(`已添加跳转终端节点 [${id}] (${jumpLabel})，可使用连接模式从分支连向它`);
+  }
+
   function addNodeWithLabel(label) {
     if (typeof label !== "string") return;
+    const jumpTarget = parseJumpTarget(label);
+    if (jumpTarget !== null) {
+      addJumpNodeWithTarget(jumpTarget || "N000");
+      return;
+    }
+
     const shapeInput = window.chrome && window.chrome.webview ? "rect" : window.prompt(
       "请输入节点形状（rect矩形 / round圆角 / stadium胶囊 / rhombus菱形判断 / circle圆形 / subroutine子程序），留空默认 rect：",
       "rect"
@@ -1213,6 +1301,13 @@
   }
 
   function addEdge(fromId, toId, label) {
+    if (isJumpNode(model.nodes[fromId])) {
+      const warnMsg = `【报警提示】无法建立连线：跳转终端节点 [${fromId}] 只能作为分支终点，不能向外连线！`;
+      window.alert(warnMsg);
+      postError(`添加连线失败：跳转终端节点 [${fromId}] 不能向外连线`);
+      return false;
+    }
+
     if (hasEdgeBetween(fromId, toId)) {
       const fromName = model.nodes[fromId] ? model.nodes[fromId].label || fromId : fromId;
       const toName = model.nodes[toId] ? model.nodes[toId].label || toId : toId;
@@ -1231,6 +1326,21 @@
   function renameNodePrompt(nodeId) {
     const n = model.nodes[nodeId];
     if (!n) return;
+    if (isJumpNode(n)) {
+      const currentTarget = parseJumpTarget(n.label) || "N000";
+      const nextTarget = window.prompt(
+        `修改跳转终端 [${nodeId}] 的目标（Step名 / 节点ID / 节点名称）：${buildJumpTargetHint()}`,
+        currentTarget
+      );
+      if (nextTarget === null) return;
+      const nextLabel = formatJumpLabel(nextTarget);
+      if (!nextLabel) {
+        window.alert("【提示】跳转目标不能为空。");
+        return;
+      }
+      renameNode(nodeId, nextLabel);
+      return;
+    }
     if (window.chrome && window.chrome.webview) {
       post("renameNode", { nodeId, label: n.label });
       return;
@@ -1242,9 +1352,20 @@
 
   function renameNode(nodeId, label) {
     const node = model.nodes[nodeId];
-    if (!node || typeof label !== "string" || node.label === label) return;
+    if (!node || typeof label !== "string") return;
+    const jumpTarget = parseJumpTarget(label);
+    let nextLabel = label;
+    let nextShape = node.shape;
+    if (jumpTarget !== null) {
+      nextLabel = jumpTarget ? `JUMP: ${jumpTarget}` : "JUMP:";
+      nextShape = "stadium";
+    } else if (isJumpNode(node)) {
+      nextShape = "rect";
+    }
+    if (node.label === nextLabel && node.shape === nextShape) return;
     pushHistory();
-    node.label = label;
+    node.label = nextLabel;
+    node.shape = nextShape;
     selectedNodeId = nodeId;
     applyModelChange();
   }
@@ -1391,10 +1512,12 @@
       }
     }
 
-    // 规则 4：整图只能有一套流程（唯一开始节点，唯一结束节点，全图连通）
+    // 规则 4：整图只能有一套流程（唯一开始节点，唯一结束节点或全部以跳转终端结束，全图连通）
     const singleFlowViolations = [];
-    const startNodes = nodeIds.filter((id) => (inDegree[id] || 0) === 0);
-    const endNodes = nodeIds.filter((id) => (outDegree[id] || 0) === 0);
+    const jumpNodeIds = nodeIds.filter((id) => isJumpNode(model.nodes[id]));
+    const jumpNodeSet = new Set(jumpNodeIds);
+    const startNodes = nodeIds.filter((id) => !jumpNodeSet.has(id) && (inDegree[id] || 0) === 0);
+    const endNodes = nodeIds.filter((id) => !jumpNodeSet.has(id) && (outDegree[id] || 0) === 0);
 
     if (startNodes.length > 1) {
       const names = startNodes.map((id) => `[${model.nodes[id].label || id}] (${id})`).join("、");
@@ -1405,9 +1528,9 @@
 
     if (endNodes.length > 1) {
       const names = endNodes.map((id) => `[${model.nodes[id].label || id}] (${id})`).join("、");
-      singleFlowViolations.push(`存在 ${endNodes.length} 个流程结束节点（出度为 0）：${names}。整图只能有一个结束节点。`);
-    } else if (endNodes.length === 0) {
-      singleFlowViolations.push("未发现流程结束节点（没有出度为 0 的节点，可能存在环路或全连通环）。");
+      singleFlowViolations.push(`存在 ${endNodes.length} 个流程结束节点（出度为 0）：${names}。整图只能有一个非跳转结束节点。`);
+    } else if (endNodes.length === 0 && jumpNodeIds.length === 0) {
+      singleFlowViolations.push("未发现流程结束节点（没有出度为 0 的节点或跳转终端节点，可能存在环路或全连通环）。");
     }
 
     // 连通分量检查（无向图 BFS）
@@ -1491,13 +1614,57 @@
       }
     }
 
+    // 规则 7：跳转终端节点 ([JUMP: 目标]) 规范校验
+    const jumpNodeViolations = [];
+    const nonJumpIdsLower = new Map();
+    const nonJumpLabelsLower = new Set();
+    for (const id of nodeIds) {
+      const n = model.nodes[id];
+      if (!n || jumpNodeSet.has(id)) continue;
+      nonJumpIdsLower.set(id.toLowerCase(), id);
+      if (n.label) nonJumpLabelsLower.add(String(n.label).trim().toLowerCase());
+    }
+
+    for (const id of jumpNodeIds) {
+      const n = model.nodes[id];
+      if ((inDegree[id] || 0) === 0) {
+        jumpNodeViolations.push(`跳转终端节点 [${n.label}] (${id}) 没有上游连线接入（入度为 0）。`);
+      }
+      if ((outDegree[id] || 0) > 0) {
+        jumpNodeViolations.push(`跳转终端节点 [${n.label}] (${id}) 是分支终点，不能向其他节点连线（当前出度为 ${outDegree[id]}）。`);
+      }
+
+      const target = parseJumpTarget(n.label);
+      if (!target) {
+        jumpNodeViolations.push(`跳转终端节点 (${id}) 未指定跳转目标，格式应为 ${id}([JUMP: 目标])。`);
+      } else if (jumpNodeSet.has(target) || jumpNodeIds.some((jid) => jid.toLowerCase() === target.toLowerCase())) {
+        jumpNodeViolations.push(`跳转终端节点 (${id}) 的目标 '${target}' 不能是另一个跳转节点。`);
+      } else {
+        const lower = target.toLowerCase();
+        const isValidStep = /^n\d{3}$/i.test(target);
+        const isExistingNode = nonJumpIdsLower.has(lower) || nonJumpLabelsLower.has(lower);
+        if (!isValidStep && !isExistingNode) {
+          jumpNodeViolations.push(`跳转终端节点 (${id}) 的目标 '${target}' 未在图中找到（可填写 N000、N999、现有节点 ID 或节点名称）。`);
+        }
+      }
+    }
+
+    // 并行分支起点 (rect 且出度 > 1) 的直接支路不能指向跳转终端节点
+    for (const edge of model.edges) {
+      const fromNode = model.nodes[edge.from];
+      if (fromNode && fromNode.shape === "rect" && (outDegree[edge.from] || 0) > 1 && jumpNodeSet.has(edge.to)) {
+        jumpNodeViolations.push(`并行分支 [${fromNode.label || edge.from}] (${edge.from}) 不能直接连线到跳转终端 (${edge.to})，并行支路必须经处理节点后汇合。`);
+      }
+    }
+
     const totalViolations =
       dualRoleViolations.length +
       directBranchViolations.length +
       rhombusOutDegreeViolations.length +
       singleFlowViolations.length +
       duplicateEdgeViolations.length +
-      crossBranchViolations.length;
+      crossBranchViolations.length +
+      jumpNodeViolations.length;
 
     if (totalViolations > 0) {
       const msgSections = ["【编译检查失败】发现以下结构规范问题：\n"];
@@ -1550,13 +1717,22 @@
         msgSections.push("");
       }
 
+      if (jumpNodeViolations.length > 0) {
+        msgSections.push(`七、跳转终端节点规范违规（共 ${jumpNodeViolations.length} 处）：`);
+        jumpNodeViolations.forEach((v, i) => {
+          msgSections.push(`  ${i + 1}. ${v}`);
+        });
+        msgSections.push("");
+      }
+
       msgSections.push("【架构规范要求】：");
       msgSections.push("1. 任意节点不能同时作为分支开始节点（出度 > 1）和分支汇合节点（入度 > 1）；");
       msgSections.push("2. 矩形 [并行分支] 结构中，任意支路中间必须包含处理节点，不能为空；");
       msgSections.push("3. 菱形 {选择分支} 节点出度必须大于 1（必须有至少两个条件出口）；");
-      msgSections.push("4. 整图只能包含一套完整的流程（唯一开始节点、唯一结束节点，且无分离子流程）；");
+      msgSections.push("4. 整图只能包含一套完整的流程（唯一开始节点、唯一非跳转结束节点或分支均以跳转终端结束，且无分离子流程）；");
       msgSections.push("5. 任意两个节点之间最多只能有一条连线；");
-      msgSections.push("6. 任何在分支上的节点，不能连线到另一分支的节点上（分支开始/汇合节点除外）。");
+      msgSections.push("6. 任何在分支上的节点，不能连线到另一分支的节点上（分支开始/汇合节点除外）；");
+      msgSections.push("7. 跳转终端节点 J([JUMP: 目标]) 须有上游连线、不能向外连线，且目标须有效。");
 
       const errorMsg = msgSections.join("\n");
       if (showAlert) {
@@ -1565,7 +1741,7 @@
       postError(`编译检查失败：发现 ${totalViolations} 处违规问题`);
       return complete(false, errorMsg);
     } else {
-      const successMsg = "【编译检查通过】Mermaid 图结构规范，所有 6 项规则检查均已通过！";
+      const successMsg = "【编译检查通过】Mermaid 图结构规范，所有 7 项规则检查均已通过！";
       if (showAlert) {
         window.alert(successMsg);
       }
@@ -1638,6 +1814,10 @@
 
     let newShape = targetShape;
     if (!newShape || typeof newShape !== "string") {
+      if (isJumpNode(n)) {
+        postStatus(`节点 [${n.id}] 为专用跳转终端节点，双击可修改跳转目标`);
+        return;
+      }
       // 默认在 矩形 rect [] (并行分支) 与 菱形 rhombus {} (选择分支) 之间切换
       newShape = n.shape === "rect" ? "rhombus" : "rect";
     }

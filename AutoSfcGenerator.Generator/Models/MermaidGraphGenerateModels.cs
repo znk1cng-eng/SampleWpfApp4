@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -37,6 +37,8 @@ namespace AutoSfcGenerator.Generator.Models
   public string Id { get; }
   public string Label { get; set; }
   public bool IsDecisionNode { get; set; } = false;
+  public bool IsJumpNode { get; set; } = false;
+  public string JumpTarget { get; set; } = string.Empty;
   public List<GraphNode> IncomingNodes { get; } = new List<GraphNode>();
   public List<GraphEdge> OutgoingEdges { get; } = new List<GraphEdge>();
 

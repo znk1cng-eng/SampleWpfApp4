@@ -1,4 +1,4 @@
-﻿using AutoSfcGenerator.Contracts.Services;
+using AutoSfcGenerator.Contracts.Services;
 using AutoSfcGenerator.Contracts.ViewModels;
 using AutoSfcGenerator.Core.Models;
 using AutoSfcGenerator.Generator.Contracts.Services;
@@ -416,6 +416,7 @@ public partial class MainViewModel : ObservableObject,INavigationAware
     public IAsyncRelayCommand UndoCommand { get; }
     public IAsyncRelayCommand RedoCommand { get; }
     public IAsyncRelayCommand AddGraphNodeCommand { get; }
+    public IAsyncRelayCommand AddJumpNodeCommand { get; }
     public IAsyncRelayCommand RenameSelectedNodeCommand { get; }
     public IAsyncRelayCommand ToggleNodeTypeCommand { get; }
     public IAsyncRelayCommand DeleteSelectedNodeCommand { get; }
@@ -498,6 +499,7 @@ public partial class MainViewModel : ObservableObject,INavigationAware
         UndoCommand = new AsyncRelayCommand(async () => { if(_editorService != null) await _editorService.ExecuteAsync(DiagramCommand.Undo()); });
         RedoCommand = new AsyncRelayCommand(async () => { if(_editorService != null) await _editorService.ExecuteAsync(DiagramCommand.Redo()); });
 AddGraphNodeCommand = new AsyncRelayCommand(async () => { if(_editorService != null) await _editorService.ExecuteAsync(DiagramCommand.AddNode()); });
+        AddJumpNodeCommand = new AsyncRelayCommand(async () => { if(_editorService != null) await _editorService.ExecuteAsync(DiagramCommand.AddJumpNode()); });
         RenameSelectedNodeCommand = new AsyncRelayCommand(async () => { if(_editorService != null) await _editorService.ExecuteAsync(DiagramCommand.RenameSelected()); });
         ToggleNodeTypeCommand = new AsyncRelayCommand(async () => { if(_editorService != null) await _editorService.ExecuteAsync(DiagramCommand.ToggleNodeType()); });
         DeleteSelectedNodeCommand = new AsyncRelayCommand(async () => { if(_editorService != null) await _editorService.ExecuteAsync(DiagramCommand.DeleteSelected()); });

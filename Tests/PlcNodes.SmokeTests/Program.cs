@@ -1,4 +1,7 @@
 using AutoSfcGenerator.Core.Models;
+using AutoSfcGenerator.Generator.Helpers;
+using AutoSfcGenerator.Generator.Models;
+using AutoSfcGenerator.Generator.Services;
 using AutoSfcGenerator.Models;
 using AutoSfcGenerator.Services;
 using System.Text;
@@ -7,6 +10,13 @@ static void Check(bool condition, string description)
 {
     if (!condition) throw new InvalidOperationException(description);
     Console.WriteLine($"PASS: {description}");
+}
+
+if (args.Contains("--jump-only"))
+{
+    RunJumpTerminalTests(Check);
+    Console.WriteLine("All focused jump terminal checks passed.");
+    return;
 }
 
 if (args.Contains("--select-variable-only"))
@@ -364,6 +374,94 @@ Check(System.Text.Json.JsonSerializer.Deserialize<ProjectShareDataModels>("{\"Op
 var emptyProjectJson = System.Text.Json.JsonSerializer.Serialize(new ProjectShareDataModels());
 Check(System.Text.Json.JsonSerializer.Deserialize<ProjectShareDataModels>(emptyProjectJson)!.PlcNodes.Count == 0,
     "Empty PLC project list round trips");
+RunJumpTerminalTests(Check);
+
+static void RunJumpTerminalTests(Action<bool, string> check)
+{
+    // 1. Standalone declaration + edge declaration (WebView2 output style)
+    var mermaidSelectionJump = @"graph TD
+    %% Node Declarations
+    A[Reserve_Init]
+    B{Reserve_Check}
+    C[Reserve_Work]
+    J1([JUMP: N000])
+
+    %% Edge Declarations
+    A --> B
+    B -->|YES| C
+    B -->|NO| J1
+";
+    var parsed = MermaidParser.Parse(mermaidSelectionJump);
+    check(parsed.Count == 4 && parsed["J1"].IsJumpNode && parsed["J1"].JumpTarget == "N000" && !parsed["C"].IsJumpNode,
+        "MermaidParser recognizes J1([JUMP: N000]) as a Jump terminal node");
+
+    var rel = MermaidRelationsParser.GenerateSummaryResult(mermaidSelectionJump);
+    var sfc1 = new SfcPouPrepare(mermaidSelectionJump, rel.Rows.ToList(), new List<PeripheralConfig>()).GenerateSfc();
+    var steps1 = sfc1.Elements.OfType<SfcStep>().ToList();
+    var jumps1 = sfc1.Elements.OfType<JumpStep>().ToList();
+    check(steps1.All(s => !s.AddData.DataElements.SelectMany(d => d.attributes?.AttributeItems ?? new()).Any(a => a.Value.Contains("JUMP"))),
+        "Jump terminal node J1 does not generate an SfcStep");
+    check(jumps1.Count == 2 && jumps1.All(j => j.TargetName == "N000"),
+        "Selection branch ending at J1([JUMP: N000]) emits JumpStep targeting N000 and end loop targets N000");
+
+    // 2. Multi-step branch ending at J1([JUMP: A]) (by node ID) and another inline quoted jump
+    var mermaidNodeIdJump = @"graph TD
+    A[Reserve_Start] --> B{Reserve_Cond}
+    B -->|YES| C[Reserve_Finish]
+    B -->|NO| D[Reserve_Retry]
+    D --> J1([""JUMP: A""])
+";
+    var parsed2 = MermaidParser.Parse(mermaidNodeIdJump);
+    check(parsed2["J1"].IsJumpNode && parsed2["J1"].JumpTarget == "A",
+        "MermaidParser parses inline quoted JUMP node");
+    var rel2 = MermaidRelationsParser.GenerateSummaryResult(mermaidNodeIdJump);
+    var sfc2 = new SfcPouPrepare(mermaidNodeIdJump, rel2.Rows.ToList(), new List<PeripheralConfig>()).GenerateSfc();
+    var stepA = sfc2.Elements.OfType<SfcStep>().First(s => s.Name != "N000" && !s.Name.EndsWith("5"));
+    var jumps2 = sfc2.Elements.OfType<JumpStep>().ToList();
+    check(jumps2.Any(j => j.TargetName == stepA.Name),
+        "J1([JUMP: A]) resolves target node ID A to its generated SFC step name");
+
+    // 3. Linear flow ending at J1([JUMP: Reserve_Start]) (by node label) -> no N999 created
+    var mermaidLabelLinearJump = @"graph TD
+    A[Reserve_Start] --> B[Reserve_Loop]
+    B --> J1([JUMP: Reserve_Start])
+";
+    var rel3 = MermaidRelationsParser.GenerateSummaryResult(mermaidLabelLinearJump);
+    var sfc3 = new SfcPouPrepare(mermaidLabelLinearJump, rel3.Rows.ToList(), new List<PeripheralConfig>()).GenerateSfc();
+    var steps3 = sfc3.Elements.OfType<SfcStep>().ToList();
+    var stepA3 = steps3.First(s => s.Name != "N000" && !s.Name.EndsWith("5"));
+    var jumps3 = sfc3.Elements.OfType<JumpStep>().ToList();
+    check(steps3.All(s => s.Name != "N999") && jumps3.Count == 1 && jumps3[0].TargetName == stepA3.Name,
+        "Linear flow ending at Jump terminal resolves label target and skips redundant N999");
+
+    // 4. Forward jump to downstream node E (resolved via pending jump mechanism)
+    var mermaidForwardJump = @"graph TD
+    A[Reserve_Start] --> B{Reserve_Check}
+    B -->|SKIP| J1([JUMP: E])
+    B -->|NEXT| C[Reserve_Mid]
+    C --> E[Reserve_After]
+";
+    var rel4 = MermaidRelationsParser.GenerateSummaryResult(mermaidForwardJump);
+    var sfc4 = new SfcPouPrepare(mermaidForwardJump, rel4.Rows.ToList(), new List<PeripheralConfig>()).GenerateSfc();
+    var jumps4 = sfc4.Elements.OfType<JumpStep>().ToList();
+    check(jumps4.Any(j => j.TargetName != "E" && j.TargetName.StartsWith("N") && j.TargetName != "N000" && j.TargetName != "N999"),
+        "Forward jump terminal J1([JUMP: E]) resolves pending target to E's generated SFC step name");
+
+    // 5. Two branches sharing the same Jump terminal node must NOT treat J1 as a convergence step
+    var mermaidSharedJump = @"graph TD
+    A[Reserve_Start] --> B{Reserve_Check}
+    B -->|ERR1| J1([JUMP: N000])
+    B -->|ERR2| D[Reserve_Recover]
+    D --> J1
+    B -->|OK| C[Reserve_Done]
+";
+    var rel5 = MermaidRelationsParser.GenerateSummaryResult(mermaidSharedJump);
+    var sfc5 = new SfcPouPrepare(mermaidSharedJump, rel5.Rows.ToList(), new List<PeripheralConfig>()).GenerateSfc();
+    var jumps5 = sfc5.Elements.OfType<JumpStep>().ToList();
+    check(jumps5.Count >= 3 && jumps5.All(j => j.TargetName == "N000") &&
+          sfc5.Elements.OfType<SfcStep>().Any(s => s.Name == "N999"),
+        "Shared Jump terminal node is never treated as a convergence step and emits JumpStep for all jump branches");
+}
 
 sealed class ListCatalogStub : IPeripheralCatalogService
 {
