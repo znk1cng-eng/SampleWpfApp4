@@ -1,4 +1,4 @@
-﻿using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging;
 using AutoSfcGenerator.Generator.Contracts.Services;
 using AutoSfcGenerator.Core.Models;
 using System;
@@ -19,7 +19,7 @@ namespace AutoSfcGenerator.Generator.Services
         {
             _logger = logger;
         }
-        public async Task<bool> InitializeProjectAsync(string projectPath, string tempPlcPath, TwinCatIDEType twinCatTypeSel, Action<string> logCallback)
+        public async Task<bool> InitializeProjectAsync(string projectPath, string tempPlcPath, TwinCatIDEType twinCatTypeSel, Action<string> logCallback, string? customProgId = null)
         {
             // Use Task.Run to ensure it runs on a background thread
             return await Task.Run(() =>
@@ -29,7 +29,7 @@ namespace AutoSfcGenerator.Generator.Services
                 string arguments = $"init \"{projectPath}\" \"{tempPlcPath}\"";
 
                 // Call internal method to execute
-                bool success = ExecuteAutomator(arguments, twinCatTypeSel, logCallback);
+                bool success = ExecuteAutomator(arguments, twinCatTypeSel, customProgId, logCallback);
 
                 if (success)
                 {
@@ -44,17 +44,19 @@ namespace AutoSfcGenerator.Generator.Services
             });
         }
 
-        public async Task<bool> ImportProjectAsync( string sfcFilePath, string projectPath, TwinCatIDEType twinCatTypeSel, Action<string> logCallback,string targetSubFolder = null)
+        public async Task<bool> ImportProjectAsync(string sfcFilePath, string projectPath, TwinCatIDEType twinCatTypeSel, Action<string> logCallback, string? targetSubFolder = null, string? customProgId = null)
         {
             // Use Task.Run to ensure it runs on a background thread
             return await Task.Run(() =>
             {
                 logCallback($"[Automation] Calling tools to import project...");
 
-                string arguments = $"import \"{sfcFilePath}\" \"{projectPath}\" \"{targetSubFolder}\"";
+                string arguments = string.IsNullOrWhiteSpace(targetSubFolder)
+                    ? $"import \"{sfcFilePath}\" \"{projectPath}\""
+                    : $"import \"{sfcFilePath}\" \"{projectPath}\" \"{targetSubFolder}\"";
 
                 // Call internal method to execute
-                bool success = ExecuteAutomator(arguments, twinCatTypeSel, logCallback);
+                bool success = ExecuteAutomator(arguments, twinCatTypeSel, customProgId, logCallback);
 
                 if (success)
                 {
@@ -68,31 +70,34 @@ namespace AutoSfcGenerator.Generator.Services
                 return success;
             });
         }
-        private bool ExecuteAutomator(string arguments, TwinCatIDEType twinCatTypeSel, Action<string> logCallback)
+
+        private static string BuildHostOption(TwinCatIDEType twinCatTypeSel, string? customProgId = null)
+        {
+            if (!string.IsNullOrWhiteSpace(customProgId))
+            {
+                return $"--progid={customProgId.Trim()}";
+            }
+
+            return twinCatTypeSel switch
+            {
+                TwinCatIDEType.Auto => "--host=auto",
+                TwinCatIDEType.Shell => "--host=shell",
+                TwinCatIDEType.VisualStudio => "--host=vs",
+                TwinCatIDEType.VS2026 => "--progid=VisualStudio.DTE.18.0",
+                TwinCatIDEType.VS2022 => "--progid=VisualStudio.DTE.17.0",
+                TwinCatIDEType.VS2019 => "--progid=VisualStudio.DTE.16.0",
+                TwinCatIDEType.VS2017 => "--progid=VisualStudio.DTE.15.0",
+                TwinCatIDEType.VS2015 => "--progid=VisualStudio.DTE.14.0",
+                TwinCatIDEType.VS2013 => "--progid=VisualStudio.DTE.12.0",
+                _ => "--host=auto"
+            };
+        }
+
+        private bool ExecuteAutomator(string arguments, TwinCatIDEType twinCatTypeSel, string? customProgId, Action<string> logCallback)
         {
             try
             {
-                // TODO: Change to your real exe name
-                string exeName ;
-                if (twinCatTypeSel == TwinCatIDEType.VS2019)
-                {
-                    exeName = "ConsoleApp2_19.exe";
-                }
-                else if (twinCatTypeSel == TwinCatIDEType.VS2013)
-                {
-                    exeName = "ConsoleApp2.exe";
-                }
-                else if (twinCatTypeSel == TwinCatIDEType.Shell)
-                {
-                    // Assume TC2 also has a corresponding exe, if not, you can give a default value or report an error
-                    exeName = "ConsoleApp2_tcXae.exe";
-                }
-                else
-                {
-                    // Default case
-                    exeName = "ConsoleApp2.exe";
-                    logCallback($"[WARNING] Unknown TwinCAT type '{twinCatTypeSel}', using default: {exeName}");
-                }
+                const string exeName = "ConsoleApp2.exe";
                 string exePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Tool", exeName);
 
                 if (!File.Exists(exePath))
@@ -102,13 +107,18 @@ namespace AutoSfcGenerator.Generator.Services
                     return false;
                 }
 
+                string hostOption = BuildHostOption(twinCatTypeSel, customProgId);
+                string fullArguments = $"{arguments} {hostOption}";
+
                 var startInfo = new ProcessStartInfo
                 {
                     FileName = exePath,
-                    Arguments = arguments,
+                    Arguments = fullArguments,
                     UseShellExecute = false,
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,
+                    StandardOutputEncoding = Encoding.UTF8,
+                    StandardErrorEncoding = Encoding.UTF8,
                     CreateNoWindow = true
                 };
 
@@ -116,11 +126,14 @@ namespace AutoSfcGenerator.Generator.Services
                 {
                     if (process == null) return false;
 
-                    // Read output synchronously (for simplicity), and call the callback function to pass back the log
-                    string output = process.StandardOutput.ReadToEnd();
-                    string error = process.StandardError.ReadToEnd();
+                    Task<string> outputTask = process.StandardOutput.ReadToEndAsync();
+                    Task<string> errorTask = process.StandardError.ReadToEndAsync();
 
                     process.WaitForExit();
+                    Task.WaitAll(outputTask, errorTask);
+
+                    string output = outputTask.Result;
+                    string error = errorTask.Result;
 
                     if (!string.IsNullOrEmpty(output)) logCallback($"[TOOL]: {output}");
                     if (!string.IsNullOrEmpty(error)) logCallback($"[TOOL ERROR]: {error}");

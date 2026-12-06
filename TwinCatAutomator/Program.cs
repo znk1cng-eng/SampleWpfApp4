@@ -1,4 +1,4 @@
-﻿using EnvDTE;
+using EnvDTE;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 using System.Text;
 using System.Threading;
+using System.Xml.Linq;
 using TCatSysManagerLib;
 //using TCatPlcLib;
 
@@ -410,46 +411,41 @@ namespace CreateTwinCATProject
                     throw new Exception($"Could not find PLC project node using path 'TIPC^{plcProjectName}^{plcProjectName} Project' or alternative path. Please confirm the node name in TwinCAT.");
                 }
 
-                // --- 优化：自动确保文件夹结构存在 ---
+                // --- 处理 PLCopen XML 导入路径 ---
+                // 注意：ITcPlcIECProject.PlcOpenImport 的第 3 个参数 bstrSelection 使用点号 '.' 分隔（不是 '\'）。
+                // 同时，AutoSfcGenerator 生成的 sfc.xml 已在 <ProjectStructure> 中包含完整目录结构，
+                // 此时传 "" + bSubTree=true 可直接按 XML 内置目录结构导入，避免 couldn't select path 或目录重复嵌套。
                 ITcPlcIECProject importExport = (ITcPlcIECProject)plcProjectNode;
-                string importTreePath = null;
-                //targetSubFolder = "POUs.sfc2";
+                string importSelection = "";
                 if (!string.IsNullOrWhiteSpace(targetSubFolder))
                 {
-                    // 1. 规范化路径
-                    importTreePath = targetSubFolder.Replace('/', '\\').Replace('^', '\\');
+                    string[] pathSegments = targetSubFolder
+                        .Split(new[] { '\\', '/', '^', '.' }, StringSplitOptions.RemoveEmptyEntries)
+                        .Select(s => s.Trim())
+                        .Where(s => s.Length > 0)
+                        .ToArray();
 
-                    // 2. 自动补充 "POUs" 前缀（如果用户忘记写，且不是指向 DUTs/GVLs）
-                    if (!importTreePath.StartsWith("POUs", StringComparison.OrdinalIgnoreCase) &&
-                        !importTreePath.StartsWith("DUTs", StringComparison.OrdinalIgnoreCase) &&
-                        !importTreePath.StartsWith("GVLs", StringComparison.OrdinalIgnoreCase) &&
-                        !importTreePath.StartsWith("VISUs", StringComparison.OrdinalIgnoreCase))
+                    string dotPath = string.Join(".", pathSegments);
+
+                    if (XmlHasFolderStructure(sfcXmlPath))
                     {
-                        //importTreePath = "POUs\\" + importTreePath;
-                        Console.WriteLine($"Auto-prefixed 'POUs' to path. New target: {importTreePath}");
+                        Console.WriteLine($"XML already defines <ProjectStructure> folders. Importing with empty selection to preserve XML structure (target: '{dotPath}').");
+                        importSelection = "";
                     }
-
-                    // 3. 递归检查并创建文件夹
-                    Console.WriteLine($"Ensuring folder structure exists: {importTreePath}");
-                    //EnsureFoldersExist(plcProjectNode, importTreePath);
+                    else if (!string.IsNullOrEmpty(dotPath))
+                    {
+                        importSelection = dotPath;
+                        Console.WriteLine($"XML has no <Folder> structure. Using dot-separated selection path: '{importSelection}'.");
+                    }
                 }
                 else
                 {
-                    Console.WriteLine($"No subfolder specified. Importing to project root...");
+                    Console.WriteLine("No subfolder specified. Importing using XML structure / project root...");
                 }
 
-                // 4. 执行导入
-                // 注意：现在文件夹结构肯定存在，PlcOpenImport 应该能成功
-                Console.WriteLine($"Executing PlcOpenImport to path: '{importTreePath ?? "ROOT"}'...");
-                //importTreePath = "POUs.POUs";
-                //sfcXmlPath = "C:\\temp\\Pous_Pous_sfc2.xml";
-                //importExport.PlcOpenImport(sfcXmlPath, (int)PLCIMPORTOPTIONS.PLCIMPORTOPTIONS_REPLACE, "POUs.POUs", true);
-                //importExport.PlcOpenImport(sfcXmlPath, (int)PLCIMPORTOPTIONS.PLCIMPORTOPTIONS_REPLACE, "POUs.sfc1", true);
-                //importExport.PlcOpenImport(sfcXmlPath, (int)PLCIMPORTOPTIONS.PLCIMPORTOPTIONS_REPLACE, "POUs", true);
-                //importExport.PlcOpenImport(sfcXmlPath, (int)PLCIMPORTOPTIONS.PLCIMPORTOPTIONS_REPLACE, importTreePath, true);
-                importExport.PlcOpenImport(sfcXmlPath, (int)PLCIMPORTOPTIONS.PLCIMPORTOPTIONS_REPLACE, importTreePath, true);
-                //sfcXmlPath = "C:\\DriveD\\MyExport2.xml";
-                //importExport.PlcOpenExport(sfcXmlPath, "POUs.test");
+                // 执行导入
+                Console.WriteLine($"Executing PlcOpenImport with selection: '{(string.IsNullOrEmpty(importSelection) ? "<ALL/XML_STRUCTURE>" : importSelection)}'...");
+                importExport.PlcOpenImport(sfcXmlPath, (int)PLCIMPORTOPTIONS.PLCIMPORTOPTIONS_REPLACE, importSelection, true);
 
                 Console.WriteLine("Saving project...");
                 dte.ExecuteCommand("File.SaveAll");
@@ -463,6 +459,29 @@ namespace CreateTwinCATProject
                 throw; // 重新抛出异常
             }
         }
+        /// <summary>
+        /// 检查 PLCopen XML 中的 &lt;ProjectStructure&gt; 是否已包含 &lt;Folder&gt; 层级结构。
+        /// </summary>
+        private static bool XmlHasFolderStructure(string sfcXmlPath)
+        {
+            try
+            {
+                XDocument doc = XDocument.Load(sfcXmlPath);
+                XElement projectStructure = doc.Descendants()
+                    .FirstOrDefault(e => e.Name.LocalName == "ProjectStructure");
+                if (projectStructure == null)
+                {
+                    return false;
+                }
+
+                return projectStructure.Elements().Any(e => e.Name.LocalName == "Folder");
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         /// <summary>
         /// 递归检查并创建 PLC 文件夹结构。
         /// </summary>
@@ -647,6 +666,7 @@ namespace CreateTwinCATProject
     }
     class Program
     {
+        [STAThread]
         static int Main(string[] args)
         {
             Console.OutputEncoding = Encoding.UTF8;
@@ -692,7 +712,7 @@ namespace CreateTwinCATProject
                     Console.WriteLine("Error: Command line arguments are required.");
                     Console.WriteLine("Usage:");
                     Console.WriteLine("  YourApp.exe init [\"Optional project path\"] [\"Optional PLC template path\"] [--host=auto|shell|vs] [--progid=<ProgID>]");
-                    Console.WriteLine("  YourApp.exe import \"<SFC_XML_The complete path of the file>\" [\"Optional project path\"] [--host=auto|shell|vs] [--progid=<ProgID>]");
+                    Console.WriteLine("  YourApp.exe import \"<SFC_XML_The complete path of the file>\" [\"Optional project path\"] [\"Optional target subfolder\"] [--host=auto|shell|vs] [--progid=<ProgID>]");
                     return 1; // 返回错误代码
                 }
 
@@ -706,9 +726,10 @@ namespace CreateTwinCATProject
                         break;
 
                     case "import":
-                        customPath = positionalArgs.Count > 1 ? positionalArgs[1] : null;
-                        string sfcPath = positionalArgs.Count > 2 ? positionalArgs[2] : null;
-                        automator.ImportSfcFile(customPath, sfcPath);
+                        string sfcPath = positionalArgs.Count > 1 ? positionalArgs[1] : null;
+                        string solutionPathArg = positionalArgs.Count > 2 ? positionalArgs[2] : null;
+                        string targetSubFolder = positionalArgs.Count > 3 ? positionalArgs[3] : null;
+                        automator.ImportSfcFile(sfcPath, solutionPathArg, targetSubFolder);
                         break;
 
                     default:

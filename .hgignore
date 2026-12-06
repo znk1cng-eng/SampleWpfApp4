@@ -1,9 +1,0 @@
-syntax: glob
-bin/
-obj/
-publish/
-.vs/
-*.user
-*.suo
-*.pdb
-packages/

@@ -1,6 +1,0 @@
-repo: ac154593df11d95b80e0966ce726539a52197c8d
-node: 1990ba01098c48c72d3ccf745d46f98182356fa4
-branch: default
-latesttag: null
-latesttagdistance: 45
-changessincelatesttag: 45
