@@ -343,9 +343,24 @@
       if (!n) return id;
       if (emitted.has(id)) return id;
       emitted.add(id);
-      const displayLabel = (forRender && showNodeId)
-        ? (isJumpNode(n) ? `${n.id} (${n.label})` : n.id)
-        : n.label;
+      let displayLabel = n.label;
+      if (forRender && isJumpNode(n)) {
+        const target = parseJumpTarget(n.label) || "";
+        if (showNodeId) {
+          displayLabel = target ? `${n.id} (${target})` : n.id;
+        } else if (target) {
+          const targetNode = m.nodes[target] || Object.values(m.nodes).find(
+            (cand) => !isJumpNode(cand) && cand.id.toLowerCase() === target.toLowerCase()
+          );
+          displayLabel = (targetNode && !isJumpNode(targetNode) && targetNode.label && targetNode.label !== targetNode.id)
+            ? `${targetNode.id} (${targetNode.label})`
+            : target;
+        } else {
+          displayLabel = n.id;
+        }
+      } else if (forRender && showNodeId) {
+        displayLabel = n.id;
+      }
       return id + wrapLabel(n.shape, displayLabel);
     }
 
@@ -1162,23 +1177,188 @@
     return `\n可选目标：N000(初始步), N999(结束步), ${preview}`;
   }
 
+  function normalizeJumpTargetInput(targetInput) {
+    const raw = String(targetInput == null ? "" : targetInput).trim();
+    const stripped = raw.replace(/^JUMP\s*[:：]\s*/i, "").trim();
+    if (!stripped) {
+      return { ok: false, error: "跳转目标不能为空，请输入目标步名（如 N000）或节点 UniqueId（如 D）。" };
+    }
+    if (/^n\d{3}$/i.test(stripped)) {
+      return { ok: true, target: stripped.toUpperCase() };
+    }
+
+    const nonJumpNodes = Object.values(model.nodes).filter((n) => !isJumpNode(n));
+    const lower = stripped.toLowerCase();
+
+    // 1. Exact UniqueId match
+    const exactIdNode = nonJumpNodes.find((n) => n.id.toLowerCase() === lower);
+    if (exactIdNode) {
+      return { ok: true, target: exactIdNode.id };
+    }
+
+    // 2. Support "UniqueId(Label)" format copied from hint
+    const parenMatch = /^([A-Za-z0-9_]+)\s*\(.*\)$/.exec(stripped);
+    if (parenMatch) {
+      const prefixLower = parenMatch[1].toLowerCase();
+      const prefixNode = nonJumpNodes.find((n) => n.id.toLowerCase() === prefixLower);
+      if (prefixNode) {
+        return { ok: true, target: prefixNode.id };
+      }
+    }
+
+    // 3. Label match: auto-bind to UniqueId if unique, reject if ambiguous
+    const labelMatches = nonJumpNodes.filter((n) => String(n.label || "").trim().toLowerCase() === lower);
+    if (labelMatches.length === 1) {
+      return { ok: true, target: labelMatches[0].id };
+    }
+    if (labelMatches.length > 1) {
+      const ids = labelMatches.map((n) => n.id).join("、");
+      return {
+        ok: false,
+        error: `存在多个名为 '${stripped}' 的节点（${ids}），请输入节点 UniqueId（例如 ${labelMatches[0].id}）以明确绑定跳转目标。`
+      };
+    }
+
+    return { ok: true, target: stripped };
+  }
+
+  let jumpDialogState = null;
+
+  function ensureJumpTargetDialog() {
+    let backdrop = document.getElementById("mm-jump-dialog");
+    if (backdrop) return backdrop;
+
+    backdrop = document.createElement("div");
+    backdrop.id = "mm-jump-dialog";
+    backdrop.className = "mm-modal-backdrop hidden";
+    backdrop.innerHTML = `
+      <div class="mm-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="mm-jump-dialog-title">
+        <h3 id="mm-jump-dialog-title" class="mm-modal-title">选择跳转目标</h3>
+        <label for="mm-jump-target-select" class="mm-modal-label">跳转目标（绑定节点 UniqueId 或步号）：</label>
+        <select id="mm-jump-target-select" class="mm-modal-select"></select>
+        <div class="mm-modal-actions">
+          <button type="button" id="mm-jump-dialog-cancel" class="mm-modal-btn">取消</button>
+          <button type="button" id="mm-jump-dialog-confirm" class="mm-modal-btn mm-modal-btn-primary">确定</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(backdrop);
+
+    const selectEl = backdrop.querySelector("#mm-jump-target-select");
+    const cancelBtn = backdrop.querySelector("#mm-jump-dialog-cancel");
+    const confirmBtn = backdrop.querySelector("#mm-jump-dialog-confirm");
+
+    function closeDialog() {
+      backdrop.classList.add("hidden");
+      jumpDialogState = null;
+    }
+
+    function confirmDialog() {
+      const state = jumpDialogState;
+      const value = selectEl.value;
+      closeDialog();
+      if (state && typeof state.onConfirm === "function" && value) {
+        state.onConfirm(value);
+      }
+    }
+
+    cancelBtn.addEventListener("click", closeDialog);
+    confirmBtn.addEventListener("click", confirmDialog);
+    backdrop.addEventListener("click", (e) => {
+      if (e.target === backdrop) closeDialog();
+    });
+    backdrop.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeDialog();
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        confirmDialog();
+      }
+    });
+
+    return backdrop;
+  }
+
+  function openJumpTargetDialog({ title, currentTarget, onConfirm }) {
+    const backdrop = ensureJumpTargetDialog();
+    const titleEl = backdrop.querySelector("#mm-jump-dialog-title");
+    const selectEl = backdrop.querySelector("#mm-jump-target-select");
+
+    titleEl.textContent = title || "选择跳转目标";
+    selectEl.innerHTML = "";
+
+    const stepGroup = document.createElement("optgroup");
+    stepGroup.label = "常用步号";
+    [
+      { value: "N000", text: "N000 (初始步)" },
+      { value: "N999", text: "N999 (结束步)" }
+    ].forEach((item) => {
+      const opt = document.createElement("option");
+      opt.value = item.value;
+      opt.textContent = item.text;
+      stepGroup.appendChild(opt);
+    });
+    selectEl.appendChild(stepGroup);
+
+    const nonJumpNodes = Object.values(model.nodes)
+      .filter((n) => !isJumpNode(n))
+      .sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true, sensitivity: "base" }));
+
+    if (nonJumpNodes.length > 0) {
+      const nodeGroup = document.createElement("optgroup");
+      nodeGroup.label = "流程节点 (UniqueId)";
+      nonJumpNodes.forEach((n) => {
+        const opt = document.createElement("option");
+        opt.value = n.id;
+        opt.textContent = n.label && n.label !== n.id ? `${n.id} (${n.label})` : n.id;
+        nodeGroup.appendChild(opt);
+      });
+      selectEl.appendChild(nodeGroup);
+    }
+
+    // 确定初始选中项（优先匹配 UniqueId，其次唯一 Label）
+    let initialValue = "N000";
+    if (currentTarget) {
+      const normalized = normalizeJumpTargetInput(currentTarget);
+      const candidate = normalized.ok ? normalized.target : String(currentTarget).trim();
+      const matchedOpt = Array.from(selectEl.options).find(
+        (opt) => opt.value.toLowerCase() === candidate.toLowerCase()
+      );
+      if (matchedOpt) {
+        initialValue = matchedOpt.value;
+      } else if (candidate) {
+        const customOpt = document.createElement("option");
+        customOpt.value = candidate;
+        customOpt.textContent = `${candidate} (当前值)`;
+        selectEl.insertBefore(customOpt, selectEl.firstChild);
+        initialValue = candidate;
+      }
+    }
+    selectEl.value = initialValue;
+
+    jumpDialogState = { onConfirm };
+    backdrop.classList.remove("hidden");
+    selectEl.focus();
+  }
+
   function addJumpNodeInteractive() {
-    const targetInput = window.prompt(
-      `请输入跳转目标（Step名 / 节点ID / 节点名称）：${buildJumpTargetHint()}`,
-      "N000"
-    );
-    if (targetInput === null) return;
-    addJumpNodeWithTarget(targetInput);
+    openJumpTargetDialog({
+      title: "添加跳转终端",
+      currentTarget: "N000",
+      onConfirm: (selectedTarget) => addJumpNodeWithTarget(selectedTarget)
+    });
   }
 
   function addJumpNodeWithTarget(targetInput) {
-    const jumpLabel = formatJumpLabel(targetInput);
-    if (!jumpLabel) {
-      window.alert("【提示】跳转目标不能为空，请输入目标步名或节点ID（例如 N000）。");
-      postError("添加跳转节点失败：跳转目标不能为空");
+    const normalized = normalizeJumpTargetInput(targetInput);
+    if (!normalized.ok) {
+      window.alert(`【提示】${normalized.error}`);
+      postError(`添加跳转节点失败：${normalized.error}`);
       return;
     }
 
+    const jumpLabel = formatJumpLabel(normalized.target);
     const id = nextJumpNodeId();
     pushHistory();
     model.nodes[id] = { id, label: jumpLabel, shape: "stadium" };
@@ -1328,17 +1508,18 @@
     if (!n) return;
     if (isJumpNode(n)) {
       const currentTarget = parseJumpTarget(n.label) || "N000";
-      const nextTarget = window.prompt(
-        `修改跳转终端 [${nodeId}] 的目标（Step名 / 节点ID / 节点名称）：${buildJumpTargetHint()}`,
-        currentTarget
-      );
-      if (nextTarget === null) return;
-      const nextLabel = formatJumpLabel(nextTarget);
-      if (!nextLabel) {
-        window.alert("【提示】跳转目标不能为空。");
-        return;
-      }
-      renameNode(nodeId, nextLabel);
+      openJumpTargetDialog({
+        title: `修改跳转终端 [${nodeId}] 的目标`,
+        currentTarget,
+        onConfirm: (selectedTarget) => {
+          const normalized = normalizeJumpTargetInput(selectedTarget);
+          if (!normalized.ok) {
+            window.alert(`【提示】${normalized.error}`);
+            return;
+          }
+          renameNode(nodeId, formatJumpLabel(normalized.target));
+        }
+      });
       return;
     }
     if (window.chrome && window.chrome.webview) {
@@ -1617,12 +1798,16 @@
     // 规则 7：跳转终端节点 ([JUMP: 目标]) 规范校验
     const jumpNodeViolations = [];
     const nonJumpIdsLower = new Map();
-    const nonJumpLabelsLower = new Set();
+    const nonJumpLabelsLower = new Map();
     for (const id of nodeIds) {
       const n = model.nodes[id];
       if (!n || jumpNodeSet.has(id)) continue;
       nonJumpIdsLower.set(id.toLowerCase(), id);
-      if (n.label) nonJumpLabelsLower.add(String(n.label).trim().toLowerCase());
+      if (n.label) {
+        const lbl = String(n.label).trim().toLowerCase();
+        if (!nonJumpLabelsLower.has(lbl)) nonJumpLabelsLower.set(lbl, []);
+        nonJumpLabelsLower.get(lbl).push(id);
+      }
     }
 
     for (const id of jumpNodeIds) {
@@ -1642,9 +1827,14 @@
       } else {
         const lower = target.toLowerCase();
         const isValidStep = /^n\d{3}$/i.test(target);
-        const isExistingNode = nonJumpIdsLower.has(lower) || nonJumpLabelsLower.has(lower);
-        if (!isValidStep && !isExistingNode) {
-          jumpNodeViolations.push(`跳转终端节点 (${id}) 的目标 '${target}' 未在图中找到（可填写 N000、N999、现有节点 ID 或节点名称）。`);
+        const isUniqueIdMatch = nonJumpIdsLower.has(lower);
+        const labelMatches = nonJumpLabelsLower.get(lower) || [];
+        if (!isValidStep && !isUniqueIdMatch) {
+          if (labelMatches.length > 1) {
+            jumpNodeViolations.push(`跳转终端节点 (${id}) 的目标 '${target}' 匹配到多个重名节点（${labelMatches.join("、")}），请改为绑定节点 UniqueId（如 ${id}([JUMP: ${labelMatches[0]}])）。`);
+          } else if (labelMatches.length === 0) {
+            jumpNodeViolations.push(`跳转终端节点 (${id}) 的目标 '${target}' 未在图中找到（推荐填写节点 UniqueId，或 N000、N999）。`);
+          }
         }
       }
     }

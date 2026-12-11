@@ -1,0 +1,8 @@
+2026-12-10 16:28:45.764 +08:00 [DBG] Hosting starting
+2026-12-10 16:28:47.056 +08:00 [INF] Application started. Press Ctrl+C to shut down.
+2026-12-10 16:28:47.061 +08:00 [INF] Hosting environment: Production
+2026-12-10 16:28:47.062 +08:00 [INF] Content root path: C:\temp\Soco\SampleWpfApp4\AutoSfcGenerator
+2026-12-10 16:28:47.062 +08:00 [DBG] Hosting started
+2026-12-10 16:50:51.770 +08:00 [DBG] Hosting stopping
+2026-12-10 16:50:51.771 +08:00 [INF] Application is shutting down...
+2026-12-10 16:50:51.777 +08:00 [DBG] Hosting stopped

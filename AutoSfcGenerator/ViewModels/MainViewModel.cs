@@ -353,7 +353,7 @@ public partial class MainViewModel : ObservableObject,INavigationAware
         }
         finally
         {
-           MessageBox.Show("UpdateRelationsFromCode failed", "Tip");
+           //MessageBox.Show("UpdateRelationsFromCode failed", "Tip");
             _isUpdatingRelations = false;
         }
     }
@@ -534,6 +534,33 @@ AddGraphNodeCommand = new AsyncRelayCommand(async () => { if(_editorService != n
             var result = await editor.ValidateAsync(code);
             if (!ReferenceEquals(SelectedItem, selectedItem) || (selectedItem.MermainCode ?? string.Empty) != code || !ReferenceEquals(_editorService, editor))
                 result = new DiagramValidationResult(false, "检查期间序列、源码或编辑器已改变，请重新编译检查。");
+            else
+            {
+                var missingPlcNodes = MermaidRelationsParser.FindMissingPlcNodes(code, PlcNodes);
+                if (missingPlcNodes.Count > 0)
+                {
+                    var sb = new StringBuilder();
+                    if (!result.Success && !string.IsNullOrWhiteSpace(result.Message))
+                    {
+                        sb.AppendLine(result.Message.TrimEnd());
+                        sb.AppendLine();
+                    }
+                    else
+                    {
+                        sb.AppendLine("【编译检查失败】发现以下 PlcNodeTypeTable 校验问题：");
+                        sb.AppendLine();
+                    }
+
+                    sb.AppendLine($"PlcNodeTypeTable 节点缺失（共 {missingPlcNodes.Count} 处）：");
+                    for (int i = 0; i < missingPlcNodes.Count; i++)
+                    {
+                        var item = missingPlcNodes[i];
+                        sb.AppendLine($"  {i + 1}. 节点 [{item.Label}] ({item.Id}) 未在 PlcNodeTypeTable 中定义");
+                    }
+
+                    result = new DiagramValidationResult(false, sb.ToString().TrimEnd());
+                }
+            }
             SharedStatus = result.Success ? "编译检查通过。" : "编译检查失败，已停止后续操作。";
             SharedLogs.Add(result.Message);
             if (!result.Success || showSuccess)

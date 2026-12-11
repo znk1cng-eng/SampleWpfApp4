@@ -286,11 +286,12 @@ namespace AutoSfcGenerator.Generator.Helpers
             _pendingJumpSteps.Remove(targetNodeId);
         }
 
-        private GraphNode ResolveJumpTargetNode(string targetRef)
+        private GraphNode ResolveJumpTargetNode(string targetRef, GraphNode jumpNode = null)
         {
             if (string.IsNullOrWhiteSpace(targetRef)) return null;
             string trimmed = targetRef.Trim();
 
+            // 1. Exact UniqueId match (preferred, unambiguous)
             if (_graph.TryGetValue(trimmed, out var exactNode) && !exactNode.IsJumpNode)
             {
                 return exactNode;
@@ -300,10 +301,31 @@ namespace AutoSfcGenerator.Generator.Helpers
                 !n.IsJumpNode && string.Equals(n.Id, trimmed, StringComparison.OrdinalIgnoreCase));
             if (idMatch != null) return idMatch;
 
+            // 2. Support "UniqueId(Label)" display format if entered directly
+            int parenIdx = trimmed.IndexOf('(');
+            if (parenIdx > 0 && trimmed.EndsWith(")"))
+            {
+                string prefixId = trimmed.Substring(0, parenIdx).Trim();
+                var prefixMatch = _graph.Values.FirstOrDefault(n =>
+                    !n.IsJumpNode && string.Equals(n.Id, prefixId, StringComparison.OrdinalIgnoreCase));
+                if (prefixMatch != null) return prefixMatch;
+            }
+
+            // 3. Label match (unique label, or disambiguated by current branch reachability)
             var labelMatches = _graph.Values
                 .Where(n => !n.IsJumpNode && string.Equals(n.Label?.Trim(), trimmed, StringComparison.OrdinalIgnoreCase))
                 .ToList();
-            return labelMatches.Count == 1 ? labelMatches[0] : null;
+            if (labelMatches.Count == 1) return labelMatches[0];
+
+            if (labelMatches.Count > 1 && jumpNode != null && jumpNode.IncomingNodes.Count > 0)
+            {
+                var reachableMatches = labelMatches
+                    .Where(candidate => jumpNode.IncomingNodes.Any(parent => CanReachForward(parent.Id, candidate.Id)))
+                    .ToList();
+                if (reachableMatches.Count == 1) return reachableMatches[0];
+            }
+
+            return null;
         }
 
         private JumpStep CreateJumpStep(SfcElementBaseCommon previousElement, GraphNode targetNode, int branchIndex)
@@ -349,7 +371,7 @@ namespace AutoSfcGenerator.Generator.Helpers
                 }
                 else
                 {
-                    var resolvedNode = ResolveJumpTargetNode(explicitTarget);
+                    var resolvedNode = ResolveJumpTargetNode(explicitTarget, targetNode);
                     if (resolvedNode != null)
                     {
                         if (_createdSteps.TryGetValue(resolvedNode.Id, out var existingResolvedStep))
@@ -826,7 +848,14 @@ namespace AutoSfcGenerator.Generator.Helpers
             var branchEnds = new List<(SfcElementBaseCommon element, GraphNode node)>();
             int i = 0;
 
-            foreach (var edge in decisionNode.OutgoingEdges)
+            // Keep normal forward branches first (main trunk: _retVal = OK) and place jump branches after them (_retVal = JUMPx)
+            var orderedEdges = decisionNode.OutgoingEdges
+                .OrderBy(edge =>
+                    directJumpEdges.Contains(edge) ? 2 :
+                    jumpOnlyEdges.Contains(edge) ? 1 : 0)
+                .ToList();
+
+            foreach (var edge in orderedEdges)
             {
                 var transition = CreateTransition(selectDivergence, -1, 0, i);
                 _sfcBody.Elements.Add(transition);

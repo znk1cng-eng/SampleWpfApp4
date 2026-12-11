@@ -129,6 +129,93 @@
       check("Disconnected flows are rejected", validation.success === false && validation.message.includes("独立流程"));
       validation = await validate("graph TD\nA[Start] --> B[End]\nA --> B");
       check("Duplicate edges are rejected", validation.success === false && validation.message.includes("重复连线"));
+      const parallelSameBranchJump = `graph TD
+    %% Node Declarations
+    A[Loc101M101_PreSeparator_3]
+    B[Loc103M101_PreSeparator_2]
+    C[Loc102M207_Lift_1]
+    D[Loc131M501_Rotate_1]
+    J1([JUMP: Loc131M501_Rotate_1])
+    PrepareEnd_1[Loc103M101_PreSeparator_1]
+    PrepareStart_1[Module1.SqS_Module1_Changeover]
+    SqS_Module1_Cg_1[B8xx_CodingWpc_2]
+
+    %% Edge Declarations
+    B --> C
+    B --> J1
+    C --> D
+    D --> A
+    PrepareEnd_1 --> A
+    PrepareStart_1 --> B
+    PrepareStart_1 --> SqS_Module1_Cg_1
+    SqS_Module1_Cg_1 --> PrepareEnd_1
+`;
+      validation = await validate(parallelSameBranchJump);
+      check("Parallel (rect) branch direct jump is rejected", validation.success === false && validation.message.includes("并行分支"));
+      validation = await validate(parallelSameBranchJump.replace("B[Loc103M101_PreSeparator_2]", "B{Loc103M101_PreSeparator_2}"));
+      check("Selection (rhombus) branch direct jump to node on current branch passes", validation.success === true);
+      const duplicateLabelJump = `graph TD
+    %% Node Declarations
+    A[Loc101M101_PreSeparator_3]
+    B{Loc103M101_PreSeparator_2}
+    C[Loc102M207_Lift_1]
+    D[Loc131M501_Rotate_1]
+    E[Loc131M501_Rotate_1]
+    F[Loc131M431_Gripper_1]
+    G[Loc131M431_Gripper_2]
+    J1([JUMP: Loc131M501_Rotate_1])
+    PrepareEnd_1[Loc103M101_PreSeparator_1]
+    PrepareStart_1[Module1.SqS_Module1_Changeover]
+    SqS_Module1_Cg_1[B8xx_CodingWpc_2]
+
+    %% Edge Declarations
+    B --> C
+    B --> J1
+    C --> D
+    D --> A
+    E --> F
+    F --> A
+    G --> E
+    PrepareEnd_1 --> E
+    PrepareStart_1 --> B
+    PrepareStart_1 --> SqS_Module1_Cg_1
+    SqS_Module1_Cg_1 --> G
+    SqS_Module1_Cg_1 --> PrepareEnd_1
+`;
+      validation = await validate(duplicateLabelJump);
+      check("Ambiguous duplicate-label jump target is rejected with UniqueId guidance", validation.success === false && validation.message.includes("UniqueId"));
+      const duplicateLabelJumpById = duplicateLabelJump.replace("J1([JUMP: Loc131M501_Rotate_1])", "J1([JUMP: D])");
+      validation = await validate(duplicateLabelJumpById);
+      check("UniqueId jump target J1([JUMP: D]) passes even with duplicate node labels", validation.success === true);
+      const jumpNodeEl = Array.from(document.querySelectorAll("#diagram .node.mm-jump-node")).find(el => el.id && el.id.includes("-J1-"));
+      const jumpDisplayedText = jumpNodeEl ? jumpNodeEl.textContent.trim() : "";
+      check("Jump node renders without JUMP: prefix while keeping source format",
+        jumpDisplayedText === "D (Loc131M501_Rotate_1)" &&
+        !jumpDisplayedText.includes("JUMP:") &&
+        window.__mermaidEditor.generateMermaid().includes("J1([JUMP: D])"));
+      jumpNodeEl.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      const jumpDialog = document.getElementById("mm-jump-dialog");
+      const jumpSelect = document.getElementById("mm-jump-target-select");
+      check("Editing jump node opens dropdown modal populated with UniqueId options",
+        jumpDialog && !jumpDialog.classList.contains("hidden") &&
+        jumpSelect && jumpSelect.value === "D" &&
+        Array.from(jumpSelect.options).some(opt => opt.value === "E" && opt.textContent.includes("Loc131M501_Rotate_1")));
+      jumpSelect.value = "E";
+      const updatedAfterSelect = new Promise((resolve) => {
+        const origPost = window.chrome.webview.postMessage;
+        window.chrome.webview.postMessage = (msg) => {
+          origPost(msg);
+          if (msg.type === "codeUpdated") {
+            window.chrome.webview.postMessage = origPost;
+            resolve(msg);
+          }
+        };
+      });
+      document.getElementById("mm-jump-dialog-confirm").click();
+      await updatedAfterSelect;
+      check("Confirming jump dropdown updates jump node to chosen UniqueId",
+        window.__mermaidEditor.getModel().nodes.J1.label === "JUMP: E" &&
+        jumpDialog.classList.contains("hidden"));
       validation = await validate(validCode);
       check("Validation uses latest supplied source rather than previous invalid model", validation.success === true);
       const originalRender = mermaid.render;

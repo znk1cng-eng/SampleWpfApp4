@@ -326,6 +326,32 @@ namespace AutoSfcGenerator.Services
             return result;
         }
 
+        public static IReadOnlyList<(string Id, string Label)> FindMissingPlcNodes(string? mermaidCode, IEnumerable<PlcNodeModel>? plcNodes)
+        {
+            var parsedNodes = AutoSfcGenerator.Generator.Services.MermaidParser.Parse(mermaidCode ?? string.Empty);
+            var plcNodeNames = (plcNodes ?? Enumerable.Empty<PlcNodeModel>())
+                .Select(n => n?.Name?.Trim())
+                .Where(name => !string.IsNullOrWhiteSpace(name))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var missing = new List<(string Id, string Label)>();
+            foreach (var node in parsedNodes.Values)
+            {
+                if (node.IsJumpNode)
+                {
+                    continue;
+                }
+
+                var label = (node.Label ?? string.Empty).Trim();
+                if (string.IsNullOrEmpty(label) || !plcNodeNames.Contains(label))
+                {
+                    missing.Add((node.Id, string.IsNullOrEmpty(label) ? node.Id : label));
+                }
+            }
+
+            return missing;
+        }
+
         private static NodeInfo GetOrCreateNodeInfo(string nodeId, Dictionary<string, NodeInfo> registry)
         {
             if (registry.TryGetValue(nodeId, out var info))

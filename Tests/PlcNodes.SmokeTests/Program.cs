@@ -447,6 +447,17 @@ static void RunJumpTerminalTests(Action<bool, string> check)
     check(jumps4.Any(j => j.TargetName != "E" && j.TargetName.StartsWith("N") && j.TargetName != "N000" && j.TargetName != "N999"),
         "Forward jump terminal J1([JUMP: E]) resolves pending target to E's generated SFC step name");
 
+    var selDiv4 = sfc4.Elements.OfType<SelectionDivergence>().Single();
+    var selTrans4 = sfc4.Elements.OfType<SfcTransition>()
+        .Where(t => t.ConnectionPointIn.Connections.Any(c => c.RefLocalId == selDiv4.LocalId))
+        .ToList();
+    var inVars4 = sfc4.Elements.OfType<InVariable>().ToDictionary(v => v.LocalId, v => v.Expression);
+    string GetTransExpr4(SfcTransition t) => inVars4[t.Condition.ConnectionPointIn.Connections.Single().RefLocalId];
+    var jumpTrans4 = selTrans4.Single(t => jumps4.Any(j => j.ConnectionPointIn.Connections.Any(c => c.RefLocalId == t.LocalId)));
+    var normalTrans4 = selTrans4.Single(t => t != jumpTrans4);
+    check(GetTransExpr4(normalTrans4) == "_retVal = OK" && GetTransExpr4(jumpTrans4) == "_retVal = JUMP1",
+        "Forward jump declared first still keeps normal continuation as _retVal = OK and assigns jump branch to _retVal = JUMP1");
+
     // 5. Two branches sharing the same Jump terminal node must NOT treat J1 as a convergence step
     var mermaidSharedJump = @"graph TD
     A[Reserve_Start] --> B{Reserve_Check}
@@ -461,6 +472,106 @@ static void RunJumpTerminalTests(Action<bool, string> check)
     check(jumps5.Count >= 3 && jumps5.All(j => j.TargetName == "N000") &&
           sfc5.Elements.OfType<SfcStep>().Any(s => s.Name == "N999"),
         "Shared Jump terminal node is never treated as a convergence step and emits JumpStep for all jump branches");
+
+    var selDiv5 = sfc5.Elements.OfType<SelectionDivergence>().Single();
+    var selConv5 = sfc5.Elements.OfType<SelectionConvergence>().Single();
+    var selTrans5 = sfc5.Elements.OfType<SfcTransition>()
+        .Where(t => t.ConnectionPointIn.Connections.Any(c => c.RefLocalId == selDiv5.LocalId))
+        .ToList();
+    var inVars5 = sfc5.Elements.OfType<InVariable>().ToDictionary(v => v.LocalId, v => v.Expression);
+    string GetTransExpr5(SfcTransition t) => inVars5[t.Condition.ConnectionPointIn.Connections.Single().RefLocalId];
+    var directJumpTrans5 = selTrans5.Single(t => jumps5.Any(j => j.ConnectionPointIn.Connections.Any(c => c.RefLocalId == t.LocalId)));
+    var normalTrans5 = selTrans5.Single(t => selConv5.ConnectionPointIns.Any(cp => cp.Connections.Any(c => c.RefLocalId == t.LocalId)));
+    var multiStepJumpTrans5 = selTrans5.Single(t => t != directJumpTrans5 && t != normalTrans5);
+    check(GetTransExpr5(normalTrans5) == "_retVal = OK" &&
+          GetTransExpr5(multiStepJumpTrans5) == "_retVal = JUMP1" &&
+          GetTransExpr5(directJumpTrans5) == "_retVal = JUMP2",
+        "Normal continuation branch gets _retVal = OK while multi-step and direct jump branches get _retVal = JUMP1 and JUMP2");
+
+    // 6. Validate all non-jump Mermaid nodes exist in PlcNodeTypeTable (ignoring Jump terminal nodes)
+    var mermaidParallelSameBranchJump = @"graph TD
+    %% Node Declarations
+    A[Loc101M101_PreSeparator_3]
+    B[Loc103M101_PreSeparator_2]
+    C[Loc102M207_Lift_1]
+    D[Loc131M501_Rotate_1]
+    J1([JUMP: Loc131M501_Rotate_1])
+    PrepareEnd_1[Loc103M101_PreSeparator_1]
+    PrepareStart_1[Module1.SqS_Module1_Changeover]
+    SqS_Module1_Cg_1[B8xx_CodingWpc_2]
+
+    %% Edge Declarations
+    B --> C
+    B --> J1
+    C --> D
+    D --> A
+    PrepareEnd_1 --> A
+    PrepareStart_1 --> B
+    PrepareStart_1 --> SqS_Module1_Cg_1
+    SqS_Module1_Cg_1 --> PrepareEnd_1
+";
+    var completePlcNodes = new[]
+    {
+        new PlcNodeModel("1", PlcNodeType.Action, bmk: "Loc101M101_PreSeparator", commandIdx: 3),
+        new PlcNodeModel("2", PlcNodeType.Action, bmk: "Loc103M101_PreSeparator", commandIdx: 2),
+        new PlcNodeModel("3", PlcNodeType.Action, bmk: "Loc102M207_Lift", commandIdx: 1),
+        new PlcNodeModel("4", PlcNodeType.Action, bmk: "Loc131M501_Rotate", commandIdx: 1),
+        new PlcNodeModel("5", PlcNodeType.Action, bmk: "Loc103M101_PreSeparator", commandIdx: 1),
+        new PlcNodeModel("6", PlcNodeType.CallSequence, name: "Module1.SqS_Module1_Changeover"),
+        new PlcNodeModel("7", PlcNodeType.Action, bmk: "B8xx_CodingWpc", commandIdx: 2),
+    };
+    var noMissing = MermaidRelationsParser.FindMissingPlcNodes(mermaidParallelSameBranchJump, completePlcNodes);
+    check(noMissing.Count == 0,
+        "FindMissingPlcNodes passes when all non-jump Mermaid nodes exist in PlcNodeTypeTable (and ignores J1 jump terminal)");
+
+    var partialPlcNodes = completePlcNodes.Where(n => n.Name != "Loc131M501_Rotate_1").ToArray();
+    var oneMissing = MermaidRelationsParser.FindMissingPlcNodes(mermaidParallelSameBranchJump, partialPlcNodes);
+    check(oneMissing.Count == 1 && oneMissing[0].Id == "D" && oneMissing[0].Label == "Loc131M501_Rotate_1",
+        "FindMissingPlcNodes reports Mermaid nodes missing from PlcNodeTypeTable");
+
+    // 7. Duplicate RelationName/Label nodes (D and E both named Loc131M501_Rotate_1):
+    //    - UniqueId binding J1([JUMP: D]) resolves unambiguously to D's generated SFC step name
+    //    - Legacy duplicate label J1([JUMP: Loc131M501_Rotate_1]) also disambiguates to D via branch reachability
+    var mermaidDuplicateLabelById = @"graph TD
+    %% Node Declarations
+    A[Loc101M101_PreSeparator_3]
+    B{Loc103M101_PreSeparator_2}
+    C[Loc102M207_Lift_1]
+    D[Loc131M501_Rotate_1]
+    E[Loc131M501_Rotate_1]
+    F[Loc131M431_Gripper_1]
+    G[Loc131M431_Gripper_2]
+    J1([JUMP: D])
+    PrepareEnd_1[Loc103M101_PreSeparator_1]
+    PrepareStart_1[Module1.SqS_Module1_Changeover]
+    SqS_Module1_Cg_1[B8xx_CodingWpc_2]
+
+    %% Edge Declarations
+    B --> C
+    B --> J1
+    C --> D
+    D --> A
+    E --> F
+    F --> A
+    G --> E
+    PrepareEnd_1 --> E
+    PrepareStart_1 --> B
+    PrepareStart_1 --> SqS_Module1_Cg_1
+    SqS_Module1_Cg_1 --> G
+    SqS_Module1_Cg_1 --> PrepareEnd_1
+";
+    var rel7Id = MermaidRelationsParser.GenerateSummaryResult(mermaidDuplicateLabelById);
+    var sfc7Id = new SfcPouPrepare(mermaidDuplicateLabelById, rel7Id.Rows.ToList(), new List<PeripheralConfig>()).GenerateSfc();
+    var jumps7Id = sfc7Id.Elements.OfType<JumpStep>().Where(j => j.TargetName != "N000").ToList();
+    check(jumps7Id.Count == 1 && jumps7Id[0].TargetName.StartsWith("N") && jumps7Id[0].TargetName != "D",
+        "UniqueId jump J1([JUMP: D]) resolves to D's generated SFC step number even when D and E share the same label");
+
+    var mermaidDuplicateLabelLegacy = mermaidDuplicateLabelById.Replace("J1([JUMP: D])", "J1([JUMP: Loc131M501_Rotate_1])");
+    var rel7Legacy = MermaidRelationsParser.GenerateSummaryResult(mermaidDuplicateLabelLegacy);
+    var sfc7Legacy = new SfcPouPrepare(mermaidDuplicateLabelLegacy, rel7Legacy.Rows.ToList(), new List<PeripheralConfig>()).GenerateSfc();
+    var jumps7Legacy = sfc7Legacy.Elements.OfType<JumpStep>().Where(j => j.TargetName != "N000").ToList();
+    check(jumps7Legacy.Count == 1 && jumps7Legacy[0].TargetName == jumps7Id[0].TargetName,
+        "Duplicate-label jump J1([JUMP: Loc131M501_Rotate_1]) disambiguates via branch reachability to the same SFC step as J1([JUMP: D])");
 }
 
 sealed class ListCatalogStub : IPeripheralCatalogService
